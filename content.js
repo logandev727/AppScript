@@ -3,6 +3,77 @@ function parseNumber(text) {
     return parseInt(String(text).replace(/,/g, "").trim(), 10) || 0;
 }
 
+const GITHUB_LOGIN_BLOCKLIST = new Set([
+    "search",
+    "explore",
+    "topics",
+    "collections",
+    "trending",
+    "settings",
+    "notifications",
+    "login",
+    "signup",
+    "sessions",
+    "orgs",
+    "organizations",
+    "pricing",
+    "enterprise",
+    "features",
+    "marketplace",
+    "apps"
+]);
+
+function normalizeLoginFromPath(href) {
+    if (!href || typeof href !== "string") return null;
+    try {
+        const pathOnly = href.split("?")[0].split("#")[0];
+        const relative = pathOnly.startsWith("http")
+            ? new URL(pathOnly).pathname
+            : pathOnly;
+        const segments = relative.split("/").filter(Boolean);
+        if (segments.length !== 1) return null;
+        const login = segments[0];
+        if (GITHUB_LOGIN_BLOCKLIST.has(login.toLowerCase())) return null;
+        return login;
+    } catch (e) {
+        return null;
+    }
+}
+
+function collectUserSearchUsersAndNext() {
+    const users = new Set();
+
+    document
+        .querySelectorAll(
+            'a[data-hovercard-type="user"][href], a[data-hovercard-type="organization"][href]'
+        )
+        .forEach((anchor) => {
+            const login = normalizeLoginFromPath(anchor.getAttribute("href") || "");
+            if (login) users.add(login);
+        });
+
+    document.querySelectorAll('[data-testid="results-list"] a[href^="/"]').forEach((anchor) => {
+        const login = normalizeLoginFromPath(anchor.getAttribute("href") || "");
+        if (login) users.add(login);
+    });
+
+    document.querySelectorAll(".search-title a[href^='/']").forEach((anchor) => {
+        const login = normalizeLoginFromPath(anchor.getAttribute("href") || "");
+        if (login) users.add(login);
+    });
+
+    let nextPageUrl = null;
+    const nextRel = document.querySelector('a[rel="next"]');
+    if (nextRel?.href) nextPageUrl = nextRel.href;
+    else {
+        const legacy = document.querySelector("a.next_page:not(.disabled)");
+        const href = legacy?.getAttribute("href");
+        if (href) nextPageUrl = href.startsWith("http") ? href : `https://github.com${href}`;
+    }
+
+    return { users: [...users], nextPageUrl };
+}
+
 function absoluteGithubUrl(path) {
     if (!path) return null;
     return path.startsWith("http") ? path : `https://github.com${path}`;
@@ -106,3 +177,9 @@ function runGithubScraperOnPage() {
 }
 
 window.addEventListener("load", runGithubScraperOnPage);
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message.action === "collectUserSearchPage") {
+        sendResponse(collectUserSearchUsersAndNext());
+    }
+});

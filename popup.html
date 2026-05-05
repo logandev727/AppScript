@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GitHub Scraper</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 12px;
+      width: 300px;
+    }
+    h1 {
+      font-size: 16px;
+      margin: 0 0 10px 0;
+    }
+    p {
+      margin: 0 0 10px 0;
+      font-size: 12px;
+      color: #444;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      margin: 8px 0 4px;
+    }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px;
+    }
+    button {
+      width: 100%;
+      margin-top: 12px;
+      padding: 8px;
+      cursor: pointer;
+    }
+    #status {
+      margin-top: 8px;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <h1>GitHub Commit Scraper</h1>
+  <p>
+    Open a <strong>profile</strong> tab, or a <strong>user search</strong> tab
+    (<code>github.com/search?…&amp;type=users</code>), then click Start.
+  </p>
+
+  <label for="location">Location Must Include (profile filter)</label>
+  <input id="location" type="text" value="United States" />
+
+  <label for="minRepos">Minimum Repositories (profile filter)</label>
+  <input id="minRepos" type="number" min="1" value="20" />
+
+  <label for="maxSearchPages">Max search pages (user search only)</label>
+  <input id="maxSearchPages" type="number" min="1" max="100" value="15" />
+
+  <label for="maxUsersFromSearch">Max users from search</label>
+  <input id="maxUsersFromSearch" type="number" min="1" max="2000" value="80" />
+
+  <button id="startScrape">Start Scraping</button>
+  <div id="status"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
