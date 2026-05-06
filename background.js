@@ -1,5 +1,6 @@
 const DEFAULT_MAX_REPOS = 100;
 const DEFAULT_MAX_COMMITS_PER_REPO = 100;
+const DEFAULT_MAX_COMMIT_PAGES_PER_REPO = 30;
 const DEFAULT_MAX_SEARCH_PAGES = 15;
 const DEFAULT_MAX_USERS_FROM_SEARCH = 80;
 
@@ -12,7 +13,10 @@ const scrapeState = {
     maxCommitsPerRepo: DEFAULT_MAX_COMMITS_PER_REPO,
     repos: [],
     repoIndex: 0,
-    results: []
+    results: [],
+    currentRepoCommits: [],
+    currentRepoCommitShas: [],
+    currentRepoCommitPages: 0
 };
 
 const queueState = {
@@ -43,6 +47,9 @@ function resetScrapeState(options, username) {
     scrapeState.repos = [];
     scrapeState.repoIndex = 0;
     scrapeState.results = [];
+    scrapeState.currentRepoCommits = [];
+    scrapeState.currentRepoCommitShas = [];
+    scrapeState.currentRepoCommitPages = 0;
 }
 
 function openUrlInNewTab(url) {
@@ -273,6 +280,7 @@ function collectUsersFromCurrentSearchPage(tabId) {
                             if (segments.length !== 1) return null;
                             const login = segments[0];
                             if (blocklist.has(login.toLowerCase())) return null;
+                            if (login.toLowerCase() === "github") return null;
                             return login;
                         } catch (e) {
                             return null;
@@ -280,16 +288,29 @@ function collectUsersFromCurrentSearchPage(tabId) {
                     };
 
                     const users = new Set();
-                    document
-                        .querySelectorAll(
-                            'a[data-hovercard-type="user"][href], a[data-hovercard-type="organization"][href]'
-                        )
-                        .forEach((anchor) => {
+                    const resultCards = document.querySelectorAll(".Result-module__Result__Up5vk");
+                    resultCards.forEach((card) => {
+                        const anchor = card.querySelector('a[href^="/"]');
+                        const login = normalizeLogin(
+                            anchor?.getAttribute("href") || ""
+                        );
+                        if (login) users.add(login);
+                    });
+
+                    if (users.size === 0) {
+                        const fallbackSelector = [
+                            '.search-title a[href^="/"]',
+                            '[data-testid="results-list"] h3 a[href^="/"]',
+                            'a[data-hovercard-type="user"][href]',
+                            'a[data-hovercard-type="organization"][href]'
+                        ].join(", ");
+                        document.querySelectorAll(fallbackSelector).forEach((anchor) => {
                             const login = normalizeLogin(
                                 anchor.getAttribute("href") || ""
                             );
                             if (login) users.add(login);
                         });
+                    }
 
                     return { users: [...users] };
                 }
@@ -324,6 +345,18 @@ function buildUserSearchUrl(location, minRepos, page = 1) {
     return `https://github.com/search?q=${encodeURIComponent(query)}&type=users&p=${page}`;
 }
 
+function getCurrentUserCommitCount() {
+    const finishedReposCount = scrapeState.results.reduce(
+        (sum, repo) => sum + (repo.commits?.length || 0),
+        0
+    );
+    return finishedReposCount + (scrapeState.currentRepoCommits?.length || 0);
+}
+
+function getBatchCommitCount() {
+    return queueState.aggregatedItems.length + getCurrentUserCommitCount();
+}
+
 async function startScrape(options) {
     const normalizedOptions = options || {};
     const location = String(normalizedOptions.location || "United States");
@@ -336,36 +369,35 @@ async function startScrape(options) {
         action: "githubScrapeProgress",
         data: {
             phase: "search",
-            message: useExistingSearchTab
-                ? "Reading users from current search page…"
-                : "Opening GitHub user search…"
+            message: "Reading users from current search page…"
         }
     });
 
-    let users = [];
-    if (useExistingSearchTab) {
-        const pageUsers = await collectUsersFromCurrentSearchPage(activeTab.id);
-        if (pageUsers.error) {
-            return { ok: false, error: pageUsers.error };
-        }
-        users = pageUsers.users || [];
-    } else {
+    let searchTabId = activeTab?.id;
+    if (!useExistingSearchTab) {
         const searchUrl = buildUserSearchUrl(location, minRepos, 1);
         const searchTab = await createTab(searchUrl);
-        await waitForTabComplete(searchTab.id);
-        const collection = await collectAllSearchUsers(searchTab.id, normalizedOptions);
-        if (collection.error) {
-            return { ok: false, error: collection.error };
-        }
-        users = collection.users || [];
+        searchTabId = searchTab.id;
+        await waitForTabComplete(searchTabId);
     }
+
+    const pageUsers = await collectUsersFromCurrentSearchPage(searchTabId);
+    if (pageUsers.error) {
+        return { ok: false, error: pageUsers.error };
+    }
+    const users = pageUsers.users || [];
+    notifyPopup({
+        action: "githubScrapeProgress",
+        data: {
+            phase: "search",
+            message: `Found ${users.length} users on this page.`
+        }
+    });
 
     if (users.length === 0) {
         return {
             ok: false,
-            error: useExistingSearchTab
-                ? "No users found on this search page."
-                : "No users found for the selected filters."
+            error: "No users found on this search page."
         };
     }
 
@@ -373,7 +405,7 @@ async function startScrape(options) {
     queueState.mode = "search";
     queueState.pendingUsers = users;
     queueState.userIndex = 0;
-    queueState.options = { ...normalizedOptions, location, minRepos };
+    queueState.options = { ...normalizedOptions };
     queueState.maxSearchPages =
         Number(normalizedOptions.maxSearchPages) || DEFAULT_MAX_SEARCH_PAGES;
     queueState.maxUsersFromSearch =
@@ -389,7 +421,8 @@ async function startScrape(options) {
             phase: "user",
             currentUser: 1,
             totalUsers: users.length,
-            username: users[0]
+            username: users[0],
+            commitsCaptured: getBatchCommitCount()
         }
     });
 
@@ -408,6 +441,9 @@ function processNextRepo() {
     }
 
     const repoUrl = scrapeState.repos[scrapeState.repoIndex];
+    scrapeState.currentRepoCommits = [];
+    scrapeState.currentRepoCommitShas = [];
+    scrapeState.currentRepoCommitPages = 0;
     notifyPopup({
         action: "githubScrapeProgress",
         data: {
@@ -416,6 +452,8 @@ function processNextRepo() {
             totalRepos: scrapeState.repos.length,
             repoUrl,
             username: scrapeState.username,
+            commitsCapturedCurrentUser: getCurrentUserCommitCount(),
+            commitsCapturedBatch: getBatchCommitCount(),
             batchUser:
                 queueState.mode === "search"
                     ? queueState.userIndex + 1
@@ -427,6 +465,15 @@ function processNextRepo() {
         }
     });
     openUrlInNewTab(`${repoUrl}/commits`);
+}
+
+function appendRepoCommits(commits) {
+    for (const commit of commits || []) {
+        const sha = String(commit.sha || "").trim();
+        if (!sha || scrapeState.currentRepoCommitShas.includes(sha)) continue;
+        scrapeState.currentRepoCommitShas.push(sha);
+        scrapeState.currentRepoCommits.push(commit);
+    }
 }
 
 function finalizeScrape(reason) {
@@ -443,6 +490,7 @@ function finalizeScrape(reason) {
                   commitUrl: commit.commitUrl,
                   patchUrl: commit.patchUrl,
                   authorName: commit.author,
+                  authorUsername: commit.authorUsername || "",
                   date: commit.date,
                   title: commit.title
               }))
@@ -484,7 +532,8 @@ function finalizeScrape(reason) {
                     phase: "user",
                     currentUser: nextIndex + 1,
                     totalUsers: total,
-                    username: nextLogin
+                    username: nextLogin,
+                    commitsCaptured: queueState.aggregatedItems.length
                 }
             });
             return;
@@ -496,6 +545,12 @@ function finalizeScrape(reason) {
             searchOptions: queueState.options,
             totalUsersInQueue: queueState.pendingUsers.length,
             totalCommitsCollected: queueState.aggregatedItems.length,
+            repoFirstCommits: scrapeState.results
+                .filter((repo) => repo.firstCommit)
+                .map((repo) => ({
+                    repoUrl: repo.repoUrl,
+                    firstCommit: repo.firstCommit
+                })),
             items: queueState.aggregatedItems
         };
 
@@ -526,6 +581,12 @@ function finalizeScrape(reason) {
         generatedAt: new Date().toISOString(),
         totalReposProcessed: scrapeState.results.length,
         totalCommitsCollected: flattened.length,
+        repoFirstCommits: scrapeState.results
+            .filter((repo) => repo.firstCommit)
+            .map((repo) => ({
+                repoUrl: repo.repoUrl,
+                firstCommit: repo.firstCommit
+            })),
         items: flattened,
         skipReason: reason || ""
     };
@@ -595,9 +656,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     if (message.action === "githubRepoCommitsScraped") {
         const data = message.data || {};
+        appendRepoCommits(data.commits || []);
+        scrapeState.currentRepoCommitPages += 1;
+
+        const hasNextPage = Boolean(data.nextCommitsPageUrl);
+        const canContinuePaging =
+            scrapeState.currentRepoCommitPages < DEFAULT_MAX_COMMIT_PAGES_PER_REPO &&
+            scrapeState.currentRepoCommits.length < scrapeState.maxCommitsPerRepo;
+
+        if (hasNextPage && canContinuePaging) {
+            notifyPopup({
+                action: "githubScrapeProgress",
+                data: {
+                    phase: "repos",
+                    currentRepo: scrapeState.repoIndex + 1,
+                    totalRepos: scrapeState.repos.length,
+                    username: scrapeState.username,
+                    message: `Commit page ${scrapeState.currentRepoCommitPages}...`,
+                    commitsCapturedCurrentUser: getCurrentUserCommitCount(),
+                    commitsCapturedBatch: getBatchCommitCount()
+                }
+            });
+            openUrlInNewTab(data.nextCommitsPageUrl);
+            return;
+        }
+
+        const limited = scrapeState.currentRepoCommits.slice(
+            0,
+            scrapeState.maxCommitsPerRepo
+        );
         scrapeState.results.push({
             repoUrl: data.repoUrl,
-            commits: (data.commits || []).slice(0, scrapeState.maxCommitsPerRepo)
+            commits: limited,
+            firstCommit: limited.length > 0 ? limited[limited.length - 1] : null
         });
         scrapeState.repoIndex += 1;
         processNextRepo();
