@@ -61,16 +61,28 @@ chrome.runtime.onMessage.addListener((message) => {
                 data.totalUsers != null
                     ? `User ${data.currentUser || 0}/${data.totalUsers}: `
                     : "";
+            const commits =
+                data.commitsCaptured != null
+                    ? ` • commits ${data.commitsCaptured}`
+                    : "";
             setStatus(
-                `${batch}@${data.username || ""} ${data.message || ""}`.trim()
+                `${batch}@${data.username || ""} ${data.message || ""}${commits}`.trim()
             );
         } else {
             const batch =
                 data.batchTotal != null
                     ? `[${data.batchUser}/${data.batchTotal}] `
                     : "";
+            const commitsCurrent =
+                data.commitsCapturedCurrentUser != null
+                    ? ` • commits(user) ${data.commitsCapturedCurrentUser}`
+                    : "";
+            const commitsBatch =
+                data.commitsCapturedBatch != null
+                    ? ` • commits(total) ${data.commitsCapturedBatch}`
+                    : "";
             setStatus(
-                `${batch}@${data.username || ""} repo ${data.currentRepo || 0}/${data.totalRepos || 0}`
+                `${batch}@${data.username || ""} repo ${data.currentRepo || 0}/${data.totalRepos || 0}${commitsCurrent}${commitsBatch}`
             );
         }
     }
