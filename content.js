@@ -42,25 +42,25 @@ function normalizeLoginFromPath(href) {
 
 function collectUserSearchUsersAndNext() {
     const users = new Set();
+    const resultCards = document.querySelectorAll(".Result-module__Result__Up5vk");
+    resultCards.forEach((card) => {
+        const anchor = card.querySelector('a[href^="/"]');
+        const login = normalizeLoginFromPath(anchor?.getAttribute("href") || "");
+        if (login) users.add(login);
+    });
 
-    document
-        .querySelectorAll(
-            'a[data-hovercard-type="user"][href], a[data-hovercard-type="organization"][href]'
-        )
-        .forEach((anchor) => {
+    if (users.size === 0) {
+        const fallbackSelector = [
+            '.search-title a[href^="/"]',
+            '[data-testid="results-list"] h3 a[href^="/"]',
+            'a[data-hovercard-type="user"][href]',
+            'a[data-hovercard-type="organization"][href]'
+        ].join(", ");
+        document.querySelectorAll(fallbackSelector).forEach((anchor) => {
             const login = normalizeLoginFromPath(anchor.getAttribute("href") || "");
             if (login) users.add(login);
         });
-
-    document.querySelectorAll('[data-testid="results-list"] a[href^="/"]').forEach((anchor) => {
-        const login = normalizeLoginFromPath(anchor.getAttribute("href") || "");
-        if (login) users.add(login);
-    });
-
-    document.querySelectorAll(".search-title a[href^='/']").forEach((anchor) => {
-        const login = normalizeLoginFromPath(anchor.getAttribute("href") || "");
-        if (login) users.add(login);
-    });
+    }
 
     let nextPageUrl = null;
     const nextRel = document.querySelector('a[rel="next"]');
@@ -90,12 +90,13 @@ function scrapeRepositoriesPage() {
         "";
     const repoCount = parseNumber(repoCountText);
 
-    const repoLinks = Array.from(
+    const allRepoLinks = Array.from(
         document.querySelectorAll('h3 a[itemprop="name codeRepository"], li[itemprop="owns"] a[itemprop="name codeRepository"]')
     )
         .map((el) => absoluteGithubUrl(el.getAttribute("href")))
         .filter(Boolean)
         .filter((value, index, self) => self.indexOf(value) === index);
+    const repoLinks = allRepoLinks.length > 0 ? [allRepoLinks[0]] : [];
 
     const nextPagePath = document.querySelector("a.next_page:not(.disabled)")?.getAttribute("href") || null;
     const nextPageUrl = absoluteGithubUrl(nextPagePath);
@@ -110,6 +111,37 @@ function scrapeRepositoriesPage() {
             nextPageUrl
         }
     });
+}
+
+function ensureRepositoriesTabThenScrape() {
+    const url = new URL(window.location.href);
+    const pathSegments = url.pathname.split("/").filter(Boolean);
+
+    if (url.searchParams.get("tab") === "repositories") {
+        scrapeRepositoriesPage();
+        return;
+    }
+
+    // Prefer the repos tab trigger if profile page is opened without ?tab=repositories.
+    const reposTabAnchor =
+        document.querySelector('a[data-tab-item="repositories"]') ||
+        document.querySelector('a[data-content="Repositories"]') ||
+        document.querySelector('li.fgColor-default a[href*="?tab=repositories"]') ||
+        document.querySelector('a[href*="?tab=repositories"]');
+
+    if (reposTabAnchor && pathSegments.length === 1) {
+        reposTabAnchor.click();
+        setTimeout(scrapeRepositoriesPage, 1500);
+        return;
+    }
+
+    // Fallback: force repositories tab URL on user/org root profile.
+    if (pathSegments.length === 1) {
+        window.location.href = `${window.location.origin}/${pathSegments[0]}?tab=repositories`;
+        return;
+    }
+
+    scrapeRepositoriesPage();
 }
 
 function scrapeCommitsPage() {
@@ -131,7 +163,12 @@ function scrapeCommitsPage() {
             (node) => node.querySelector(`a[href="${href}"]`)
         );
         const title = container?.querySelector('a.Link--primary, p[class*="commit"]')?.textContent?.trim() || "";
-        const author = container?.querySelector('a.commit-author, span.commit-author, a.Link--secondary')?.textContent?.trim() || "";
+        const authorAnchor = container?.querySelector('a.commit-author[href], a.Link--secondary[href], a[href^="/"][data-hovercard-type="user"]');
+        const author = authorAnchor?.textContent?.trim()
+            || container?.querySelector('span.commit-author')?.textContent?.trim()
+            || "";
+        const authorProfilePath = authorAnchor?.getAttribute("href") || "";
+        const authorUsername = authorProfilePath.split("/").filter(Boolean)[0] || author || "";
         const date =
             container?.querySelector("relative-time")?.getAttribute("datetime") ||
             container?.querySelector("relative-time")?.textContent?.trim() ||
@@ -143,16 +180,25 @@ function scrapeCommitsPage() {
             patchUrl: `${commitUrl}.patch`,
             title,
             author,
+            authorUsername,
             date
         });
     });
 
     const segments = window.location.pathname.split("/").filter(Boolean);
     const repoUrl = segments.length >= 2 ? `https://github.com/${segments[0]}/${segments[1]}` : window.location.href;
+    const olderAnchor =
+        document.querySelector('a[rel="next"][href]') ||
+        Array.from(document.querySelectorAll('a[href]')).find((a) =>
+            /older/i.test((a.textContent || "").trim())
+        );
+    const nextCommitsPageUrl = olderAnchor
+        ? absoluteGithubUrl(olderAnchor.getAttribute("href"))
+        : null;
 
     chrome.runtime.sendMessage({
         action: "githubRepoCommitsScraped",
-        data: { repoUrl, commits }
+        data: { repoUrl, commits, nextCommitsPageUrl }
     });
 }
 
@@ -166,11 +212,15 @@ function runGithubScraperOnPage() {
     const pathSegments = url.pathname.split("/").filter(Boolean);
     const onRepoTab = url.searchParams.get("tab") === "repositories";
     const onCommitsPage = pathSegments.length >= 3 && pathSegments[2] === "commits";
+    const onProfileRoot =
+        pathSegments.length === 1 &&
+        !url.pathname.startsWith("/search") &&
+        !url.pathname.startsWith("/orgs");
 
-    if (onRepoTab || onCommitsPage) {
+    if (onRepoTab || onCommitsPage || onProfileRoot) {
         sessionStorage.setItem(key, "1");
         setTimeout(() => {
-            if (onRepoTab) scrapeRepositoriesPage();
+            if (onRepoTab || onProfileRoot) ensureRepositoriesTabThenScrape();
             if (onCommitsPage) scrapeCommitsPage();
         }, 1200);
     }
